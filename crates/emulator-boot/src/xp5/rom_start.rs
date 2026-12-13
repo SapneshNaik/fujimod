@@ -511,7 +511,10 @@ mod tests {
             .unwrap();
         assert_eq!(flash.source_straps, STRAPS_DIRECT_FLASH | 1);
         assert_eq!(
-            SetupHandoff::for_firmware("xm5-130").unwrap().unwrap().source_straps,
+            SetupHandoff::for_firmware("xm5-130")
+                .unwrap()
+                .unwrap()
+                .source_straps,
             1
         );
         let x_e5 = start(true, vec![])

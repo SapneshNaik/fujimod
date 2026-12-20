@@ -1019,6 +1019,12 @@ class recovery:
         records: int,
         size: int,
     ) -> bytes: ...
+    def bind_sd_card_zero_ranges(
+        firmware_id: str,
+        ffinit: Buffer,
+        *,
+        ranges: list[tuple[int, int]],
+    ) -> bytes: ...
     def compile_ffinit(
         firmware_id: str,
         source: Buffer,

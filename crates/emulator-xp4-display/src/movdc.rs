@@ -375,10 +375,17 @@ impl Movdc {
             self.packed10,
         ) || s.regs.len() != 0x10c / 4
             || s.regs[1] > 1
-            || s.frame_deadline.is_some()
-                != (s.regs[1] == 1
-                    && s.regs[0xd4 / 4] & 0x10000000 != 0
-                    && s.reset_deadline.is_none())
+        {
+            return Err("Invalid XP4 MOVDC checkpoint".into());
+        }
+        let running =
+            s.regs[1] == 1 && s.regs[0xd4 / 4] & 0x10000000 != 0 && s.reset_deadline.is_none();
+        // Only an output that takes its run bit at the source frame's start keeps a frame
+        // after a stop (`frame_in_progress`), and no output keeps one through a reset.
+        let stopped_frame = self.frame_start.is_some() && s.reset_deadline.is_none();
+        if (running && s.frame_deadline.is_none())
+            || (!running && s.frame_deadline.is_some() && !stopped_frame)
+            || (s.first_source_end.is_some() && s.frame_deadline.is_none())
         {
             return Err("Invalid XP4 MOVDC checkpoint".into());
         }
@@ -1039,6 +1046,63 @@ mod tests {
         h.now = 144;
         put(&mut d, &mut h, 0x1000, 0, 0);
         assert_eq!(d.next_deadline(144), Some(147));
+    }
+    #[test]
+    fn a_checkpoint_keeps_the_frame_a_stopped_output_still_completes() {
+        // The source of the test above: frames from 20, 60, 100, ... to 50, 90, 130, ...
+        let taking = |d: Movdc| {
+            d.with_frame_source(std::sync::Arc::new(|after: u64| {
+                Some((after + 30) / 40 * 40 + 10)
+            }))
+            .with_frame_start(std::sync::Arc::new(|at: u64| {
+                (at >= 20).then(|| (at - 20) / 40 * 40 + 20)
+            }))
+        };
+        let new = || Movdc::new(0xfff73000, 108, 3, 20, 81).unwrap();
+        let (d, mut h) = setup(0x1000, 0x10030002);
+        let mut d = taking(d);
+        // Started between two frames and stopped after the next one's start: that frame is still
+        // to complete at 131 with the run bit clear.
+        h.now = 14;
+        put(&mut d, &mut h, 0x1000, 0, 0);
+        h.now = 55;
+        put(&mut d, &mut h, 0x1000, 4, 1);
+        h.now = 64;
+        put(&mut d, &mut h, 0x1000, 4, 0);
+        assert_eq!(d.next_deadline(64), Some(131));
+        let saved = d.checkpoint().unwrap();
+        let mut restored = taking(new());
+        restored.restore_checkpoint(&saved).unwrap();
+        assert_eq!(restored.save(), d.save());
+        let mut value = taking(new());
+        value.restore(&d.save()).unwrap();
+        assert_eq!(value.save(), d.save());
+        // The restored output completes the frame like the original, and none after it.
+        h.now = 131;
+        restored.advance(&mut Cx::new(&mut h, 0, 0x1000, 0));
+        assert_eq!(restored.state.frames, d.state.frames + 1);
+        assert!(restored.state.pending);
+        assert_eq!(restored.next_deadline(131), None);
+        // An output without the source's frame starts drops the frame at the stop, so a
+        // checkpoint that holds one is not its own.
+        assert!(new().validate_checkpoint(&saved).is_err());
+        // No frame survives a reset, and a running output always has one to complete.
+        let mut reset = d.state.clone();
+        reset.reset_deadline = Some(70);
+        assert!(
+            value
+                .restore(&serde_json::to_value(&reset).unwrap())
+                .is_err()
+        );
+        let mut running = d.state.clone();
+        running.regs[1] = 1;
+        running.frame_deadline = None;
+        running.first_source_end = None;
+        assert!(
+            value
+                .restore(&serde_json::to_value(&running).unwrap())
+                .is_err()
+        );
     }
     #[test]
     fn checkpoints_keep_the_format_option() {
